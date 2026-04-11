@@ -1,4 +1,4 @@
-import mongoose from "mongoose";
+﻿import mongoose from "mongoose";
 
 const subjectSchema = new mongoose.Schema(
 {
@@ -19,6 +19,12 @@ const subjectSchema = new mongoose.Schema(
     type: String,
     enum: ["low", "medium", "high"],
     default: "medium"
+  },
+
+  preferredStudySlot: {
+    type: String,
+    enum: ["morning", "afternoon", "evening"],
+    default: "evening"
   },
 
   user: {

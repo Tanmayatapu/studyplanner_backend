@@ -1,14 +1,12 @@
-import User from "../models/User.js";
+﻿import User from "../models/User.js";
 
 const updatePreferences = async (req, res) => {
   try {
-
     const { dailyStudyHours, breakTime, preferredStudyTime } = req.body;
 
-    // Validation
     if (dailyStudyHours && (dailyStudyHours < 1 || dailyStudyHours > 12)) {
       return res.status(400).json({
-        message: "Daily study hours must be between 1 and 12"
+        message: "Daily study hours must be between 1 and 12",
       });
     }
 
@@ -19,18 +17,17 @@ const updatePreferences = async (req, res) => {
     }
 
     user.studyPreferences = {
-      dailyStudyHours: dailyStudyHours || user.studyPreferences.dailyStudyHours,
-      breakTime: breakTime || user.studyPreferences.breakTime,
-      preferredStudyTime: preferredStudyTime || user.studyPreferences.preferredStudyTime
+      dailyStudyHours: dailyStudyHours ?? user.studyPreferences.dailyStudyHours,
+      breakTime: breakTime ?? user.studyPreferences.breakTime,
+      preferredStudyTime: preferredStudyTime ?? user.studyPreferences.preferredStudyTime,
     };
 
     await user.save();
 
     res.json({
       message: "Preferences updated",
-      studyPreferences: user.studyPreferences
+      studyPreferences: user.studyPreferences,
     });
-
   } catch (error) {
     res.status(500).json({ message: "Error updating preferences" });
   }

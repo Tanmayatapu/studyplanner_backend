@@ -1,29 +1,27 @@
-import StudyLog from "../models/Studylog.js";
+﻿import StudyLog from "../models/Studylog.js";
 import Topic from "../models/Topic.js";
+
+const roundToHalfHour = (value) => Math.round(value * 2) / 2;
 
 const logStudy = async (req, res) => {
   try {
-
     const { subjectId, topics } = req.body;
 
-    // 🔴 Validation
     if (!subjectId || !topics || !Array.isArray(topics) || topics.length === 0) {
       return res.status(400).json({ message: "Invalid input data" });
     }
 
     let totalHours = 0;
-    let formattedTopics = [];
+    const formattedTopics = [];
 
-    for (let t of topics) {
+    for (const entry of topics) {
+      const hours = Number(entry.hours);
 
-      if (!t.topicId || !t.hours) {
+      if (!entry.topicId || Number.isNaN(hours) || hours <= 0) {
         return res.status(400).json({ message: "Topic data incomplete" });
       }
 
-      totalHours += t.hours;
-
-      // 🔴 Fetch topic securely
-      const topic = await Topic.findById(t.topicId);
+      const topic = await Topic.findById(entry.topicId);
 
       if (!topic) {
         return res.status(404).json({ message: "Topic not found" });
@@ -33,16 +31,23 @@ const logStudy = async (req, res) => {
         return res.status(401).json({ message: "Not authorized" });
       }
 
-      // mark completed
-      if (t.completed) {
+      totalHours += hours;
+      topic.hoursStudied = roundToHalfHour(topic.hoursStudied + hours);
+      topic.remainingHours = Math.max(0, roundToHalfHour(topic.estimatedHours - topic.hoursStudied));
+      topic.lastStudiedAt = new Date();
+
+      if (entry.completed || topic.remainingHours === 0) {
         topic.isCompleted = true;
-        await topic.save();
+        topic.remainingHours = 0;
+      } else {
+        topic.isCompleted = false;
       }
 
-      // ✅ Match schema properly
+      await topic.save();
+
       formattedTopics.push({
-        topicId: t.topicId,
-        hoursSpent: t.hours
+        topicId: entry.topicId,
+        hoursSpent: hours,
       });
     }
 
@@ -50,11 +55,10 @@ const logStudy = async (req, res) => {
       user: req.user._id,
       subject: subjectId,
       topicsStudied: formattedTopics,
-      totalHours
+      totalHours: roundToHalfHour(totalHours),
     });
 
     res.status(201).json(log);
-
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: "Error logging study" });

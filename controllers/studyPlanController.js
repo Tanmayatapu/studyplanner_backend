@@ -1,265 +1,157 @@
+﻿import Subject from "../models/Subject.js";
 import Topic from "../models/Topic.js";
-import Subject from "../models/Subject.js";
-import { getMissedDays } from "../utils/adaptivePlanner.js";
+import { buildPlan, getMissedDays } from "../utils/adaptivePlanner.js";
 
-
-// Priority calculation (difficulty + urgency)
-const calculatePriority = (topic, examDate) => {
-  const difficultyWeight = {
-    easy: 1,
-    medium: 2,
-    hard: 3
+async function loadPlanningData(userId, subjectId = null) {
+  const subjectQuery = {
+    user: userId,
+    examDate: { $gte: new Date() },
   };
 
-  const today = new Date();
-  const daysLeft = Math.ceil((examDate - today) / (1000 * 60 * 60 * 24));
+  if (subjectId) {
+    subjectQuery._id = subjectId;
+  }
 
-  const urgency = daysLeft <= 5 ? 3 : daysLeft <= 10 ? 2 : 1;
+  const subjects = await Subject.find(subjectQuery).sort({ examDate: 1, createdAt: 1 });
 
-  return difficultyWeight[topic.difficulty] + urgency;
-};
+  if (!subjects.length) {
+    return { subjects: [], topics: [] };
+  }
 
-const getRevisionGap = (difficulty) => {
-  if (difficulty === "hard") return 1;
-  if (difficulty === "medium") return 2;
-  return 3;
-};
+  const subjectIds = subjects.map((subject) => subject._id);
+  const topics = await Topic.find({
+    user: userId,
+    subject: { $in: subjectIds },
+    isCompleted: false,
+  }).sort({ createdAt: 1 });
 
-const generateStudyPlan = async (req, res) => {
+  return { subjects, topics };
+}
+
+async function generatePlanResponse(req, res, subjectId = null) {
   try {
+    const { subjects, topics } = await loadPlanningData(req.user._id, subjectId);
 
-    const { subjectId } = req.params;
-    const missedDays = await getMissedDays(req.user._id);
-    // Get subject
-    const subject = await Subject.findById(subjectId);
-
-    if (!subject) {
+    if (subjectId && subjects.length === 0) {
       return res.status(404).json({ message: "Subject not found" });
     }
 
-    // Get topics
-    const topics = await Topic.find({
-      subject: subjectId,
-      user: req.user._id,
-      isCompleted: false
-    });
-    if (topics.length === 0) {
-      return res.json({ message: "No topics to schedule" });
+    if (!subjects.length || !topics.length) {
+      return res.json({
+        subject: subjectId ? null : "All Subjects",
+        totalDays: 0,
+        dailyHours: req.user.studyPreferences?.dailyStudyHours || 3,
+        plan: [],
+        needsAttention: false,
+        message: "No pending topics to schedule",
+      });
     }
 
-    const examDate = new Date(subject.examDate);
-
-    // Assign priority
-   topics.forEach(topic => {
-  topic.priorityScore = calculatePriority(topic, examDate);
-  topic.priorityScore += missedDays;
-});
-
-    // Sort by priority
-    topics.sort((a, b) => b.priorityScore - a.priorityScore);
-
-    // Total days
-    const today = new Date();
-    const totalDays = Math.ceil((examDate - today) / (1000 * 60 * 60 * 24));
-
-    if (totalDays <= 0) {
-      return res.status(400).json({ message: "Exam date must be in future" });
-    }
-
-    // Get user study hours safely
+    const missedDays = await getMissedDays(req.user._id);
     const dailyHours = req.user.studyPreferences?.dailyStudyHours || 3;
-
-    let plan = [];
-    let day = 1;
-    let currentDayHours = 0;
-    let currentDayTopics = [];
-
-    // MAIN LOGIC (with topic splitting)
-    for (let topic of topics) {
-
-      let remainingHours = topic.estimatedHours;
-
-      while (remainingHours > 0) {
-
-        if (currentDayHours === dailyHours) {
-          plan.push({ day, topics: currentDayTopics });
-
-          day++;
-          currentDayHours = 0;
-          currentDayTopics = [];
-        }
-
-        const available = dailyHours - currentDayHours;
-        const hoursToAdd = Math.min(available, remainingHours);
-
-        currentDayTopics.push({
-          name: topic.name,
-          hours: hoursToAdd
-        });
-
-        currentDayHours += hoursToAdd;
-        remainingHours -= hoursToAdd;
-      }
-    }
-
-    // Push last day
-    if (currentDayTopics.length > 0) {
-      plan.push({ day, topics: currentDayTopics });
-    }
-
-    // REVISION LOGIC (after 2 days)
-    let revisionPlan = [];
-
-    plan.forEach(p => {
-  p.topics.forEach(t => {
-
-    // find original topic to get difficulty
-    const originalTopic = topics.find(tp => tp.name === t.name);
-
-    const gap = getRevisionGap(originalTopic?.difficulty || "medium");
-
-    revisionPlan.push({
-      day: p.day + gap,
-      topic: t.name,
-      hours: Math.ceil(t.hours / 2)
-    });
-
-  });
-});
-
-    // Merge revision into plan
-    revisionPlan.forEach(r => {
-      let existing = plan.find(p => p.day === r.day);
-
-      if (existing) {
-        existing.topics.push({
-          name: `Revision: ${r.topic}`,
-          hours: r.hours
-        });
-      } else {
-        plan.push({
-          day: r.day,
-          topics: [{
-            name: `Revision: ${r.topic}`,
-            hours: r.hours
-          }]
-        });
-      }
-    });
-
-    // Sort plan by day
-    plan.sort((a, b) => a.day - b.day);
-
-    res.json({
-      subject: subject.name,
-      totalDays,
+    const result = buildPlan({
+      subjects,
+      topics,
       dailyHours,
-      plan
+      missedDays,
+      subjectId,
     });
 
+    return res.json({
+      subject: subjectId ? subjects[0]?.name : "All Subjects",
+      subjects: result.subjects,
+      totalDays: result.totalDays,
+      dailyHours,
+      missedDays,
+      needsAttention: result.needsAttention,
+      plan: result.plan,
+    });
   } catch (error) {
-
     console.error(error);
-    res.status(500).json({ message: "Error generating study plan" });
-
+    return res.status(500).json({ message: "Error generating study plan" });
   }
-};
+}
+
+const generateStudyPlan = async (req, res) => generatePlanResponse(req, res, req.params.subjectId);
+
+const generateMasterPlan = async (req, res) => generatePlanResponse(req, res);
 
 const getTodayPlan = async (req, res) => {
   try {
+    const { subjects, topics } = await loadPlanningData(req.user._id, req.params.subjectId);
 
-    const { subjectId } = req.params;
-
-    // reuse your existing logic
-    const subject = await Subject.findById(subjectId);
-
-    if (!subject) {
+    if (req.params.subjectId && subjects.length === 0) {
       return res.status(404).json({ message: "Subject not found" });
     }
 
-    if (subject.user.toString() !== req.user._id.toString()) {
-      return res.status(401).json({ message: "Not authorized" });
+    if (!subjects.length || !topics.length) {
+      return res.json({ message: "No topics left", topics: [] });
     }
 
-    // Get topics
-    const topics = await Topic.find({
-      subject: subjectId,
-      user: req.user._id,
-      isCompleted: false
-    });
-
-    if (topics.length === 0) {
-      return res.json({ message: "No topics left" });
-    }
-
-    // Use SAME planner logic (don’t duplicate blindly later — we’ll refactor)
-    const examDate = new Date(subject.examDate);
-
-    topics.forEach(topic => {
-      topic.priorityScore = calculatePriority(topic, examDate);
-    });
-
-    topics.sort((a, b) => b.priorityScore - a.priorityScore);
-
+    const missedDays = await getMissedDays(req.user._id);
     const dailyHours = req.user.studyPreferences?.dailyStudyHours || 3;
-
-    let currentHours = 0;
-    let todayTopics = [];
-
-    for (let topic of topics) {
-
-      if (currentHours >= dailyHours) break;
-
-      const available = dailyHours - currentHours;
-      const hoursToAdd = Math.min(available, topic.estimatedHours);
-
-      todayTopics.push({
-        name: topic.name,
-        hours: hoursToAdd
-      });
-
-      currentHours += hoursToAdd;
-    }
-
-    res.json({
-      day: 1,
-      totalHours: currentHours,
-      topics: todayTopics
+    const result = buildPlan({
+      subjects,
+      topics,
+      dailyHours,
+      missedDays,
+      subjectId: req.params.subjectId,
     });
 
+    if (!result.today) {
+      return res.json({ message: "No topics scheduled for today", topics: [] });
+    }
+
+    return res.json({
+      day: result.today.day,
+      date: result.today.date,
+      totalHours: result.today.topics.reduce((sum, topic) => sum + topic.hours, 0),
+      topics: result.today.topics,
+    });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: "Error getting today plan" });
+    return res.status(500).json({ message: "Error getting today plan" });
   }
 };
 
+const getTodayMasterPlan = async (req, res) => {
+  req.params.subjectId = undefined;
+  return getTodayPlan(req, res);
+};
 
 const getSubjectProgress = async (req, res) => {
   try {
-
     const { subjectId } = req.params;
 
-    const total = await Topic.countDocuments({
-      subject: subjectId,
-      user: req.user._id
-    });
-
-    const completed = await Topic.countDocuments({
+    const topics = await Topic.find({
       subject: subjectId,
       user: req.user._id,
-      isCompleted: true
     });
 
+    const total = topics.length;
+    const completed = topics.filter((topic) => topic.isCompleted).length;
+    const hoursEstimated = topics.reduce((sum, topic) => sum + topic.estimatedHours, 0);
+    const hoursStudied = topics.reduce((sum, topic) => sum + (topic.hoursStudied || 0), 0);
+    const hoursRemaining = topics.reduce((sum, topic) => sum + (topic.remainingHours || 0), 0);
     const progress = total === 0 ? 0 : (completed / total) * 100;
 
     res.json({
       totalTopics: total,
       completedTopics: completed,
-      progress: Math.round(progress)
+      progress: Math.round(progress),
+      hoursEstimated,
+      hoursStudied,
+      hoursRemaining,
     });
-
   } catch (error) {
     res.status(500).json({ message: "Error fetching progress" });
   }
 };
-export { generateStudyPlan,getTodayPlan ,getSubjectProgress};
+
+export {
+  generateMasterPlan,
+  generateStudyPlan,
+  getSubjectProgress,
+  getTodayMasterPlan,
+  getTodayPlan,
+};
